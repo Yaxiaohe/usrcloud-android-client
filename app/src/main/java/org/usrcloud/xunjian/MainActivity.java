@@ -1395,7 +1395,10 @@ public class MainActivity extends Activity {
                 String accName = a.optString("acc", "");
                 String no = a.optString("no", "");
                 int hours = a.optInt("hours", 24);
-                return Hist.cloudHistory(accName, no, hours);
+                /* 【v0.40.13】rels = 搜索变量窗选中的 dataPointRelId（逗号分隔）。
+                   不传就查默认前 10 个；变量定义表始终返回全量，供搜索窗列出。 */
+                String rels = a.optString("rels", "");
+                return Hist.cloudHistory(accName, no, hours, rels);
             }
             /* 云端设备清单（按账号），供历史页实时搜站名 */
             case "histCloudDevs": {

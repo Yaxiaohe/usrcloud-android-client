@@ -103,6 +103,11 @@ label.fl{display:block;font-size:12.5px;color:#6b7382;margin:10px 0 5px}
 .sharebtn{width:100%;margin-top:8px}
 .item{border:1px solid #e8ebf0;border-radius:10px;padding:11px 12px;margin-bottom:9px;background:#fff}
 .item.on{border-color:#2b62e0;background:#f7faff}
+/* 【v0.40.13】变量搜索弹窗的列表项：复用 .item 边框风格，
+   左侧复选框 + 变量名一行，点整行＝单选、点框＝勾选多选 */
+.varpick{display:flex;align-items:center;gap:10px;cursor:pointer}
+.varpick .vpck{width:19px;height:19px;flex:0 0 auto;accent-color:#2b62e0}
+.varpick .t{margin-bottom:0;font-size:13.5px}
 .item .t{font-size:14.5px;font-weight:600;margin-bottom:3px}
 .item .s{font-size:12px;color:#7b8494}
 .chk{width:19px;height:19px;flex:0 0 auto;border:2px solid #c8ced8;border-radius:5px;
@@ -296,7 +301,7 @@ table.tb td{padding:6px 4px;border-top:1px solid #f1f3f7}
 </head>
 <body>
 <div id="hd">
-  <span class="ver" id="hver">v0.40.11</span>
+  <span class="ver" id="hver">v0.40.13</span>
   <h1 id="htitle">有人云巡站</h1>
   <p id="hsub">铁路站点水电巡检 · 一键截图</p>
 </div>

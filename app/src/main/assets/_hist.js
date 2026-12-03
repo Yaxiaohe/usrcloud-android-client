@@ -74,6 +74,10 @@ function histResultHtml() {
       '</span></div></div>';
   }
   var keys = Object.keys(r.series || {});
+  /* 【v0.40.13】defs = 平台完整变量表；series = 这次实际取到历史的变量。
+     搜索窗列 defs（229 个也能列全），图表/平铺按钮仍只画 series，
+     免得一次查 229 个变量被平台判 5144。 */
+  var defs = r.defs || r.vars || [];
   /* 【v0.33】高亮与曲线共用一个口径（activeCurves），并显式传这次的 series：
      此刻 G.hist 可能还是上一次查询的结果，直接用会算错对象。 */
   var on = activeCurves(r.series);
@@ -92,7 +96,7 @@ function histResultHtml() {
   var shown = keys.slice(0, 60);
   var title = G.histName || r.devName || G.histNo || '';
   var s = '<div class="card"><h2>' + esc(title) +
-    '<span class="r">' + r.count + ' 个变量 · ' + r.hours + '小时 · ' +
+    '<span class="r">' + r.count + ' 条曲线 · 共 ' + defs.length + ' 个变量 · ' + r.hours + '小时 · ' +
     (r.source === 'cloud' ? '云端' : '本地') + '</span></h2>';
 
   if (keys.length > shown.length) {
@@ -105,9 +109,13 @@ function histResultHtml() {
   s += '<div class="lg" id="hLg"></div>';
   s += '<div class="muted tiny" style="margin-top:9px" id="hAx"></div>';
 
-  s += '<div class="muted tiny" style="margin:14px 0 8px">点曲线或时间轴看该点时间和数值；点变量名可显示/隐藏曲线' +
-    (keys.length > shown.length ? '（仅前 ' + shown.length + ' 个）' : '') + '</div>';
-  s += '<div class="row wrap">';
+  s += '<div class="muted tiny" style="margin:14px 0 8px">点曲线或时间轴看该点时间和数值；点变量名可显示/隐藏曲线</div>';
+  /* 【v0.40.12】变量搜索窗口：变量多时平铺按钮又长又难找。
+     这里放一个入口，点开是实时搜索 + 单选/多选的弹窗；
+     下面仍保留平铺按钮，常用变量一眼可见、一点即切。 */
+  s += '<div class="row" style="margin-bottom:9px">' +
+    '<button class="sm pri" id="hVarPick">🔍 搜索变量（共 ' + defs.length + ' 个 · 单选 / 多选）</button></div>';
+  s += '<div class="row wrap" id="hVarRow">';
   shown.forEach(function (k) {
     s += '<span class="vchip' + (on.indexOf(k) >= 0 ? ' on' : '') + '" data-var="' +
       esc(k) + '">' + esc(k) + '</span>';
@@ -138,66 +146,86 @@ function bindHist() {
     if (hSource === 'cloud') pickCloudDevice(); else pickLocalDevice();
   };
 
-  /* 来源切换：云端 / 本地。切换后清掉旧结果，避免显示上一次来源的曲线 */
+  /* 来源切换：云端 / 本地。切换后清掉旧结果，避免显示上一次来源的曲线。
+     【v0.40.12】账号必须跟着设备走：原来切来源时把 hAcc 清成 null，
+     doQuery 就回落到「第一个启用的账号」。可这台设备往往属于另一个账号
+     ——切本地查不到数据、切云端报「not operate cusdevice permissions」
+     （用户 2026-12-02 截图的两条正是这样）。设备所属账号存在 G.histAcc，
+     切换只换来源，不动账号。 */
+  function switchSource(src) {
+    if (hSource === src) return;
+    hSource = src;
+    if (G.histAcc) hAcc = G.histAcc;
+    G.hist = null; hOn = {}; hInit = false;
+    V_hist();
+  }
   var sc = el('hSrcCloud');
-  if (sc) sc.onclick = function () {
-    if (hSource === 'cloud') return;
-    hSource = 'cloud'; hAcc = null; G.hist = null; hOn = {}; hInit = false;
-    V_hist();
-  };
+  if (sc) sc.onclick = function () { switchSource('cloud'); };
   var sl = el('hSrcLocal');
-  if (sl) sl.onclick = function () {
-    if (hSource === 'local') return;
-    hSource = 'local'; hAcc = null; G.hist = null; hOn = {}; hInit = false;
-    V_hist();
-  };
+  if (sl) sl.onclick = function () { switchSource('local'); };
 
   /* 获取数据/刷新：没换站名时也能重新拉一次当前设备 */
   var rf = el('hRefresh');
   if (rf) rf.onclick = function () { doQuery(); };
 
+  /* 【v0.40.12】「实际显示哪几条」→ hOn 的唯一写入口。
+     平铺按钮（点一下切换）和搜索弹窗（单选/多选）都走这里，
+     保证两边口径一致，不会再出现「按钮亮着但 hOn 里没有」。 */
+  function applyVars(next) {
+    hOn = {};
+    next.forEach(function (x) { hOn[x] = true; });
+    hInit = true;                     // 用户动过了，空就是他的意思，不再兜底
+    var onNow = activeCurves();
+    m.querySelectorAll('[data-var]').forEach(function (x) {
+      x.className = 'vchip' + (onNow.indexOf(x.getAttribute('data-var')) >= 0 ? ' on' : '');
+    });
+    drawChart();
+  }
+
+  /* 【v0.40.13】搜索窗里选了「这次没查过的变量」时，必须先按 rel 重新查历史，
+     不能只改 hOn —— 那样界面亮着、画布却是空的。
+     已在 series 里的变量仍然原地切换，不发请求。 */
+  function applyAndQuery(names) {
+    var r = G.hist || {};
+    var defs = r.defs || [];
+    var relByName = {};
+    defs.forEach(function (d) { relByName[d.name] = String(d.rel); });
+    var series = r.series || {};
+    var miss = names.filter(function (n) { return !series[n]; });
+    if (!miss.length) { applyVars(names); return; }
+    var rels = [];
+    names.forEach(function (n) {
+      var rel = relByName[n];
+      if (rel && rels.indexOf(rel) < 0) rels.push(rel);
+    });
+    if (!rels.length) { toast('这些变量没有历史编号'); return; }
+    G.histRels = rels.join(',');
+    doQuery(G.histRels, names);
+  }
+
   m.querySelectorAll('[data-var]').forEach(function (n) {
     n.onclick = function () {
       var k = n.getAttribute('data-var');
-      /* 【v0.33 修订】切换必须基于「**当前实际显示**的那几条」，而不是 hOn[k] 本身。
-       *
-       * 用户报的现象：打开时默认显示供水T1/回水T2/室外T4 三条、三个按钮都是亮的，
-       * 点「室外温度T4」却只剩它一条 —— 期望是它灰掉、保留供回水两条。
-       *
-       * 真因：刚查出来时 hOn 是**空的**（谁都没勾选过），那三条只是
-       * activeCurves 的兜底「默认前 3 条」。于是 `hOn[k] = !hOn[k]`
-       * 把一个 undefined 取反成 true，hOn 里就只剩 k 一个 ——
-       * 曲线从 3 条塌成 1 条。用户看到的是「点一下反而只剩它」，
-       * 语义正好反了：他点的是一条**正在显示**的线，期望是关掉它。
-       *
-       * 现在：先问「它现在显示着吗」，显示着就移出、不显示就加入，
-       * 算完把结果**整体写回 hOn** —— hOn 从此精确等于「实际显示哪些」，
-       * 再也不会出现「按钮亮着但 hOn 里没有」这种两边不一致的状态。 */
-      var cur = activeCurves();
-      var next = cur.slice();
+      /* 【v0.33 修订】切换必须基于「当前实际显示」的那几条，而不是 hOn[k] 本身。
+         点正在显示的 → 关掉；点没显示的 → 加入。
+         满 6 条再点新的：挤掉最早一条，把刚点的留在最后（否则被 slice(0,6) 截掉，
+         用户看到「点了没反应」）。 */
+      var next = activeCurves().slice();
       var i = next.indexOf(k);
-      if (i >= 0) {
-        next.splice(i, 1);            // 正在显示 → 关掉它（用户这次的期望）
-      } else {
+      if (i >= 0) next.splice(i, 1);
+      else {
         next.push(k);
-        /* 已满 6 条还点新的：挤掉第 5 条，把刚点的这条留在最后。
-           不这么处理的话，它会被 slice(0,6) 直接截掉，
-           结果就是「点了没反应」—— 比画错更让人莫名其妙。 */
         if (next.length > 6) next = next.slice(0, 5).concat([k]);
       }
-      hOn = {};
-      next.forEach(function (x) { hOn[x] = true; });
-      /* 用户已经动过了 —— 从这一刻起「空」就是用户的意思，
-         再不该被兜底顶回来（这正是用户报的「全点掉又变回三条」）。 */
-      hInit = true;
-      /* 所有 chip 按同一口径重画 */
-      var onNow = activeCurves();
-      m.querySelectorAll('[data-var]').forEach(function (x) {
-        x.className = 'vchip' + (onNow.indexOf(x.getAttribute('data-var')) >= 0 ? ' on' : '');
-      });
-      drawChart();
+      applyVars(next);
     };
   });
+
+  /* 【v0.40.12】变量搜索窗口：实时模糊筛选，点名字=单选（只看这一条），
+     勾选框=多选（可跨页勾选，最多 6 条，超出提示）。风格沿用 openBox +
+     .item 列表，和选设备/选账号的弹窗一致。 */
+  var vp = el('hVarPick');
+  if (vp) vp.onclick = function () { openVarPicker(m, applyAndQuery); };
 
   var sv = el('hSave');
   if (sv) sv.onclick = function () {
@@ -216,6 +244,88 @@ function bindHist() {
   };
 
   drawChart();
+}
+
+/* 【v0.40.13】变量搜索窗口：列平台完整变量表（229 个也能列全），不再只列
+   这次取到历史的 10 条。单选＝点变量名（只显示这一条）；多选＝勾复选框。
+   选到没查过的变量时，applyVars 会按 rel 重新拉一次历史。
+   整个弹窗沿用 openBox + .item 列表，和选设备/选账号弹窗一个风格。 */
+function openVarPicker(main, applyVars) {
+  var r = G.hist || {};
+  var defs = r.defs || [];
+  /* 完整变量表优先；本地来源没有 defs，退回 series（老行为不变） */
+  var all = [];
+  defs.forEach(function (d) { if (all.indexOf(d.name) < 0) all.push(d.name); });
+  if (!all.length) all = Object.keys(r.series || {});
+  if (!all.length) { toast('先查出数据才能选变量'); return; }
+  var on = activeCurves();
+  /* 勾选状态：从当前显示的曲线出发，弹窗内改动先存这里，点「应用」才生效 */
+  var picked = {};
+  on.forEach(function (k) { picked[k] = true; });
+  var kw = '';
+
+  function rowHtml(k) {
+    var u = '';
+    defs.forEach(function (v) { if (v.name === k) u = v.unit || ''; });
+    return '<label class="item varpick" data-vk="' + esc(k) + '">' +
+      '<input type="checkbox" class="vpck"' + (picked[k] ? ' checked' : '') + '>' +
+      '<span class="t">' + esc(k) + (u ? ' <span class="s">(' + esc(u) + ')</span>' : '') + '</span>' +
+      '</label>';
+  }
+  function listHtml() {
+    var ds = all;
+    if (kw) {
+      var q = kw.toLowerCase();
+      ds = all.filter(function (k) { return k.toLowerCase().indexOf(q) >= 0; });
+    }
+    if (!ds.length) return '<div class="empty">没有匹配「' + esc(kw) + '」的变量</div>';
+    return ds.map(rowHtml).join('');
+  }
+  function paint() {
+    var box = el('vpL');
+    if (!box) return;
+    box.innerHTML = listHtml();
+    var c = el('vpCnt');
+    if (c) c.textContent = kw
+      ? ('匹配 ' + box.querySelectorAll('[data-vk]').length + ' / ' + all.length + ' 个')
+      : ('共 ' + all.length + ' 个变量 · 已选 ' + Object.keys(picked).filter(function (k) { return picked[k]; }).length + ' 个');
+    box.querySelectorAll('[data-vk]').forEach(function (n) {
+      var k = n.getAttribute('data-vk');
+      var ck = n.querySelector('.vpck');
+      if (ck) ck.onchange = function () { picked[k] = !!ck.checked; paint(); };
+      /* 点变量名（非复选框）= 单选：只留这一条并直接应用 */
+      n.onclick = function (e) {
+        if (e && e.target === ck) return;
+        applyVars([k]);
+        closeBox();
+        toast('只看「' + k + '」');
+      };
+    });
+  }
+
+  openBox('选择变量（单选 / 多选）',
+    '<div class="muted tiny" style="margin-bottom:8px">' +
+      '点变量名＝只看这一条；勾复选框＝多选（最多 6 条）<br>' +
+      '选到没查过的变量会自动按编号重新取历史</div>' +
+    '<input id="vpKw" placeholder="输入变量名实时搜索" autocomplete="off">' +
+    '<div class="tiny muted" id="vpCnt" style="margin:7px 0 9px"></div>' +
+    '<div id="vpL" style="max-height:46vh;overflow:auto"></div>' +
+    '<div class="two" style="margin-top:12px"><button data-no>取消</button>' +
+    '<button class="pri" id="vpApply">应用多选</button></div>',
+    null);
+
+  var inp = el('vpKw');
+  if (inp) inp.oninput = function () { kw = this.value.trim(); paint(); };
+  var ap = el('vpApply');
+  if (ap) ap.onclick = function () {
+    var next = Object.keys(picked).filter(function (k) { return picked[k]; });
+    if (!next.length) { toast('至少勾一个变量'); return; }
+    if (next.length > 6) { toast('最多同时显示 6 条，请少勾几个'); return; }
+    applyVars(next);
+    closeBox();
+    toast('已选 ' + next.length + ' 个变量');
+  };
+  paint();
 }
 
 /* 【v0.40.08】云端设备实时搜索：跨全部已启用账号拉取平台设备清单并缓存，
@@ -382,12 +492,21 @@ function pickLocalDevice() {
   paint();
 }
 
-function doQuery() {
+/* 【v0.40.13】relsCsv = 搜索变量窗选中的 dataPointRelId，want = 想显示的名字。
+   不传就是默认前 10 个变量；want 用来保证重新查完后高亮和画布一致。 */
+function doQuery(relsCsv, want) {
+  G.histRels = relsCsv || '';
   /* 【v0.40.07】默认云端按设备查询；本地作备用。两者都要先选一台设备
      （云端只取一个站点，不做跨站汇总）。 */
   if (!G.histNo) { toast('先搜索并选中一台设备'); return; }
-  var acc = hAcc || (G.accounts || []).filter(function (a) { return a.enabled !== false; })[0];
-  if (!acc || acc === '') { toast('先选账号'); return; }
+  /* 【v0.40.12】设备所属账号优先：G.histAcc 是选设备时记下的，
+     hAcc 可能与它不同步（旧版本切来源清过 hAcc）。以设备为准。 */
+  var accName = G.histAcc || hAcc || '';
+  if (!accName) {
+    accName = ((G.accounts || []).filter(function (a) { return a.enabled !== false; })[0] || {}).name || '';
+  }
+  if (!accName) { toast('先选账号'); return; }
+  var acc = accName;
   var box = el('hRes');
   if (box) box.innerHTML = '<div class="card"><div class="empty">' +
     (hSource === 'cloud' ? '正在从云端读取…' : '正在读取本地记录…') + '</div></div>';
@@ -397,7 +516,9 @@ function doQuery() {
     if (stamp !== G.histStamp) return;
     var r;
     if (hSource === 'cloud') {
-      r = api('histCloud', { acc: acc.name || acc, no: G.histNo, hours: hHours });
+      r = api('histCloud', {
+        acc: acc.name || acc, no: G.histNo, hours: hHours, rels: G.histRels || ''
+      });
     } else {
       r = api('histGet', { acc: acc.name || acc, no: G.histNo, hours: hHours });
     }
@@ -405,6 +526,12 @@ function doQuery() {
     G.hist = r;
     hOn = {};
     hInit = false;
+    /* 搜索窗选完重新查询：把用户选的那几条落进 hOn，
+       否则 histResultHtml 又会兜底前 3 条，选了等于没选。 */
+    if (want && want.length) {
+      want.forEach(function (k) { hOn[k] = true; });
+      hInit = true;
+    }
     var box2 = el('hRes');
     if (box2) box2.innerHTML = histResultHtml();
     bindHist();

@@ -268,6 +268,15 @@ public class Hist {
     private static volatile String cloudAddr = "";
     private static volatile long cloudAddrAt = 0L;
 
+    /* 【v0.40.13】变量定义缓存。
+       2026-12-03 实测：变量定义接口只传 cusdeviceNo 时平台默认 pageNo=1/pageSize=10，
+       500kW 2 号机组实际有 229 个变量，历史页却只看到 10 个 —— 和监控页对不上。
+       带 pageNo/pageSize 后一次拿到 229 个。定义表同一台设备短时间不会变，缓存 10 分钟，
+       避免每次点「获取数据」都多花一次平台请求。 */
+    private static volatile String defsKey = "";
+    private static volatile JSONArray defsCache = null;
+    private static volatile long defsAt = 0L;
+
     private static String histServerAddr(String tok) throws Exception {
         if (!cloudAddr.isEmpty() && System.currentTimeMillis() - cloudAddrAt < 2 * 3600_000L) {
             return cloudAddr;
@@ -344,7 +353,58 @@ public class Hist {
         return o;
     }
 
+    /** 取一台设备的完整变量定义表（必须带 pageNo/pageSize，见 defsKey 处的实测记录）。 */
+    private static JSONArray cloudPointDefs(String tok, String accName, String devNo) throws Exception {
+        String key = accName + "|" + devNo;
+        long now = System.currentTimeMillis();
+        if (defsCache != null && key.equals(defsKey) && now - defsAt < 10 * 60_000L) {
+            return defsCache;
+        }
+        JSONObject pp = new JSONObject();
+        /* 监控页/Core.fetchPoints 一直带这 12 个字段，所以能看到 200 多个变量；
+           历史页原来只传 cusdeviceNo，平台按默认 pageSize=10 截断，才出现
+           「搜索变量里只有 10 个」的 bug。字段对齐，两边口径才一致。 */
+        pp.put("dataPointType", "");
+        pp.put("dataPointName", "");
+        pp.put("dataPointIdList", new JSONArray());
+        pp.put("slaveId", "");
+        pp.put("cusdeviceNo", devNo);
+        pp.put("getOperable", 0);
+        pp.put("getTimestampDatas", 1);
+        pp.put("getLocationDatas", 1);
+        pp.put("getStringDatas", 0);
+        pp.put("getBitDatas", 0);
+        pp.put("pageNo", 1);
+        pp.put("pageSize", 500);
+        JSONObject pr = cloudPost(Core.POINTS_URL, pp, tok);
+        if (pr.optInt("status", -1) != 0) {
+            throw new RuntimeException("取变量失败: " + pr.optString("info", "status=" + pr.optInt("status")));
+        }
+        JSONObject pd = pr.optJSONObject("data");
+        JSONArray pts = pd == null ? null : pd.optJSONArray("cusdeviceDataPointList");
+        if (pts == null || pts.length() == 0) {
+            throw new RuntimeException("这台设备没有变量定义");
+        }
+        defsCache = pts;
+        defsKey = key;
+        defsAt = now;
+        Core.log("[历史云] " + devNo + " 变量定义 " + pts.length() + " 个（完整分页）");
+        return pts;
+    }
+
+    /** 兼容旧调用：不指定变量时按默认前 10 个查。 */
     public static JSONObject cloudHistory(String accName, String devNo, int hours) {
+        return cloudHistory(accName, devNo, hours, "");
+    }
+
+    /**
+     * 从云端拉一台设备的历史。
+     * 【v0.40.13】变量表取全量（229 个也能取到），但历史一次只查选中的变量：
+     * 实测一次带 229 个 dataPoints 会被平台判 5144，10 个正常。
+     * relsCsv 为空时沿用默认前 10 个；用户在搜索窗里选了别的变量，就只查那几个。
+     * 变量 ID 用 dataPointRelId —— 用 dataPointId 会返回 status=0 但空 list。
+     */
+    public static JSONObject cloudHistory(String accName, String devNo, int hours, String relsCsv) {
         try {
             if (devNo == null || devNo.trim().isEmpty()) {
                 return cloudErr("先在上面搜索并选中一台设备");
@@ -358,36 +418,48 @@ public class Hist {
             }
             String tok = Core.ensureLogin(a);
             String addr = histServerAddr(tok);
+            JSONArray pts = cloudPointDefs(tok, accName, devNo);
 
-            /* 取该设备的变量定义（dataPointRelId + 单位 + 名字） */
-            JSONObject pp = new JSONObject();
-            pp.put("cusdeviceNo", devNo);
-            JSONObject pr = cloudPost(Core.POINTS_URL, pp, tok);
-            if (pr.optInt("status", -1) != 0) {
-                return cloudErr("取变量失败: " + pr.optString("info", "status=" + pr.optInt("status")));
-            }
-            JSONArray pts = pr.getJSONObject("data").optJSONArray("cusdeviceDataPointList");
-            if (pts == null || pts.length() == 0) {
-                return cloudErr("这台设备没有变量定义");
-            }
-
-            /* 一次查全部变量（实测 10 变量 × 4999 点正常） */
+            /* 完整变量表给前端搜索窗用；历史查询只带选中的 rel */
+            JSONArray defs = new JSONArray();
             JSONArray dps = new JSONArray();
             Map<String, String> unitByRel = new LinkedHashMap<>();
             Map<String, String> nameByRel = new LinkedHashMap<>();
             List<String> order = new ArrayList<>();
+            List<String> picked = new ArrayList<>();
+            if (relsCsv != null && !relsCsv.trim().isEmpty()) {
+                for (String s : relsCsv.split(",")) {
+                    String t = s.trim();
+                    if (!t.isEmpty() && !picked.contains(t)) picked.add(t);
+                }
+                if (picked.size() > 12) picked = picked.subList(0, 12);
+            }
             for (int i = 0; i < pts.length(); i++) {
                 JSONObject p = pts.getJSONObject(i);
-                String rel = p.optString("dataPointRelId", "");
-                if (rel.isEmpty()) continue;
-                JSONObject one = new JSONObject();
-                one.put("cusdeviceNo", devNo);
-                one.put("dataPointId", rel);
-                dps.put(one);
+                String rel = String.valueOf(p.opt("dataPointRelId"));
+                if (rel.isEmpty() || "null".equals(rel)) continue;
+                String name = p.optString("name", "变量" + rel);
+                JSONObject d = new JSONObject();
+                d.put("name", name);
+                d.put("rel", rel);
+                d.put("unit", p.optString("unit", ""));
+                d.put("id", String.valueOf(p.opt("dataPointId")));
+                defs.put(d);
                 unitByRel.put(rel, p.optString("unit", ""));
-                nameByRel.put(rel, p.optString("name", "变量" + rel));
+                nameByRel.put(rel, name);
                 order.add(rel);
+                boolean want = picked.isEmpty() ? i < 10 : picked.contains(rel);
+                if (want) {
+                    JSONObject one = new JSONObject();
+                    one.put("cusdeviceNo", devNo);
+                    one.put("dataPointId", rel);
+                    dps.put(one);
+                }
             }
+            if (dps.length() == 0) {
+                return cloudErr("选中的变量没有有效编号");
+            }
+
             long end = System.currentTimeMillis();
             long start = end - Math.max(1, Math.min(720, hours)) * 3600_000L;
             JSONObject qb = new JSONObject();
@@ -431,6 +503,8 @@ public class Hist {
                 if (!names.contains(name)) names.add(name);
             }
             JSONObject out = pack(series, values, names, hours, "cloud");
+            out.put("defs", defs);
+            out.put("defCount", defs.length());
             out.put("devNo", devNo);
             out.put("devName", nameOf(devNo, accName));
             return out;
