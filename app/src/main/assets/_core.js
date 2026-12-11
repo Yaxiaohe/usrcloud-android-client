@@ -78,12 +78,27 @@ function esc(s) {
  */
 function pinIndexOf(pins, name) {
   if (!pins || !pins.length) return -1;
-  var s = String(name == null ? '' : name).toLowerCase();
+  var s = String(name == null ? '' : name).trim().toLowerCase();
   if (!s) return -1;
   for (var i = 0; i < pins.length; i++) {
     var k = String(pins[i] == null ? '' : pins[i]).trim().toLowerCase();
     if (!k) continue;
-    if (s.indexOf(k) >= 0) return i;
+    /* 【v0.40.14】判定符口径和 Java PinList.match / 规则弹窗统一：
+       * 全部；= 开头一字不差；带 * 命中任一段；普通字包含。
+       大小写不敏感沿用置顶清单既有行为。 */
+    if (k === '*') return i;
+    if (k.charAt(0) === '=') {
+      var n = k.slice(1).trim();
+      if (!n || s === n) return i;
+      continue;
+    }
+    if (k.indexOf('*') < 0) {
+      if (s.indexOf(k) >= 0) return i;
+      continue;
+    }
+    var parts = k.split('*').map(function (x) { return x.trim(); })
+      .filter(function (x) { return x !== ''; });
+    for (var j = 0; j < parts.length; j++) if (s.indexOf(parts[j]) >= 0) return i;
   }
   return -1;
 }

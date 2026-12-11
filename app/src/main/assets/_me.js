@@ -209,7 +209,7 @@ function V_me() {
   s += '<button class="blk" id="mVarEdit">↑↓ 编辑置顶顺序</button>' +
     '<button class="blk" id="mVarRaw" style="margin-top:8px">📋 编辑排序表（CSV 原文）</button>' +
     '<div class="muted tiny" style="margin-top:7px">' +
-    '关键词按「包含」匹配变量名 —— 平台把「供水温度T1」改成 T2，规则照样命中。</div>' +
+    '写法：* 全部；普通按包含；=开头 一字不差。平台把「供水温度T1」改成 T2，包含写法照样命中。</div>' +
     '</div>';
 
   /* 置顶站名（v0.36）
@@ -233,7 +233,7 @@ function V_me() {
   s += '<button class="blk" id="mDevEdit">↑↓ 编辑置顶站名</button>' +
     '<button class="blk" id="mDevRaw" style="margin-top:8px">📋 编辑站名表（CSV 原文）</button>' +
     '<div class="muted tiny" style="margin-top:7px">' +
-    '关键词按「包含」匹配站名 —— 填「某线路」这条线上所有站一次顶上去。</div>' +
+    '写法：* 全部；普通按包含；=开头 一字不差。填「某线路」这条线上所有站一次顶上去。</div>' +
     '</div>';
 
   /* 设置 */
@@ -275,7 +275,7 @@ function V_me() {
   /* 关于 */
   s += '<div class="card"><h2>关于</h2>' +
     '<div class="row tiny muted"><span>应用</span><span class="sp"></span>' +
-    '<span>有人云巡站 v' + esc(h.version || '0.40.13') + '</span></div>' +
+    '<span>有人云巡站 v' + esc(h.version || '0.40.14') + '</span></div>' +
     /* 【v0.36 修订五】版本号一直停在 0.36，光看版本分不清装的是哪一次打包的包。
        这里把编译时刻摆出来，出问题时对着它一看就知道该不该重装。 */
     '<div class="row tiny muted" style="margin-top:7px"><span>编译</span><span class="sp"></span>' +
@@ -764,6 +764,65 @@ function stationKwTip(v) {
  */
 var PIN = null;      // 当前正在编辑的清单（cfg + 列表）
 
+/* 【v0.40.14】置顶关键词的判定符，和 Java PinList.match 逐句对齐。
+   注意：这里刻意不复用 ruleFieldMatch —— 规则那套是大小写敏感的，
+   置顶清单一向大小写不敏感（平台上有 Temp 这种写法），两套语义不能混。
+   三种写法：* / 空 = 全部；普通字 = 包含；=开头 = 一字不差；带 * = 命中任一段。 */
+function pinFieldMatch(pat, name) {
+  /* 名字为 null 一律不命中 —— Java PinList.match 第一句就是这个。
+     必须放在「* = 全部」之前，否则 null 名字会被 * 放行，界面说命中、
+     后端却不顶上去。 */
+  if (name == null) return false;
+  var p = javaTrim(pat);
+  var s = javaTrim(name).toLowerCase();
+  if (!p || p === '*') return true;
+  p = p.toLowerCase();
+  if (p.charAt(0) === '=') {
+    var n = javaTrim(p.slice(1));
+    return !n || s === n;
+  }
+  if (p.indexOf('*') < 0) return s.indexOf(p) >= 0;
+  var parts = p.split('*').map(javaTrim).filter(function (x) { return x !== ''; });
+  if (!parts.length) return true;
+  for (var i = 0; i < parts.length; i++) if (String(s).indexOf(parts[i]) >= 0) return true;
+  return false;
+}
+
+function pinFieldMode(v) {
+  var p = javaTrim(v);
+  if (!p || p === '*') return '全部';
+  if (p.charAt(0) === '=') {
+    return javaTrim(p.slice(1)) ? '一字不差' : '= 后面还没写名字';
+  }
+  if (p.indexOf('*') < 0) return '名称包含';
+  /* 和 pinFieldMatch 的分支对齐：没有有效片段等于没写条件，也说「全部」。 */
+  return p.split('*').some(function (x) { return javaTrim(x) !== ''; })
+    ? '片段（命中任一段）' : '全部';
+}
+
+/* 给置顶输入框绑实时命中：写法说明 + 命中几个，口径跟保存后的排序一致。
+   数据源复用规则弹窗那套（本地内存快照，不联网、不编造）。 */
+function bindPinHit(inputId, hitId, kind, label) {
+  var inp = el(inputId), box = el(hitId);
+  if (!inp || !box) return;
+  var paint = function () {
+    var v = javaTrim(inp.value || '');
+    var mode = pinFieldMode(v);
+    var src = ruleHitSource(kind);
+    if (!src.length) {
+      box.textContent = '当前：' + mode + '；还没有' + label + '清单可比对';
+      return;
+    }
+    var hits = src.filter(function (s) { return pinFieldMatch(v, s); });
+    var txt = '当前：' + mode + ' · 命中 ' + hits.length + ' 个' + label;
+    if (hits.length) txt += '：' + hits.slice(0, 6).join('、') + (hits.length > 6 ? '…' : '');
+    box.textContent = txt;
+  };
+  inp.oninput = paint;
+  paint();
+  return paint;
+}
+
 function pinWarn(k) {
   /* 前端只做轻提示，最终把关在 Java（PinList.warn 是同一套口径）：
      两处都查是为了让用户在点之前就看见问题，不是两套规则。 */
@@ -787,6 +846,7 @@ function paintPin() {
       '<span class="mono tiny muted" style="width:20px;flex:0 0 20px">' + (i + 1) + '</span>' +
       '<span style="font-size:14px;flex:1 1 auto;min-width:0;word-break:break-all">' +
       esc(k) + '</span>' +
+      '<button class="sm" data-pin-edit="' + i + '" title="改这一条">✎</button>' +
       '<button class="sm" data-pin-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
       '<button class="sm" data-pin-dn="' + i + '"' +
       (i === cur.length - 1 ? ' disabled' : '') + '>↓</button>' +
@@ -794,6 +854,9 @@ function paintPin() {
       '</div>';
   }).join('');
 
+  box.querySelectorAll('[data-pin-edit]').forEach(function (b) {
+    b.onclick = function () { editPin(parseInt(b.getAttribute('data-pin-edit'), 10)); };
+  });
   box.querySelectorAll('[data-pin-up]').forEach(function (b) {
     b.onclick = function () { movePin(parseInt(b.getAttribute('data-pin-up'), 10), -1); };
   });
@@ -816,6 +879,42 @@ function movePin(i, d) {
   PIN.list[i] = PIN.list[j];
   PIN.list[j] = t;
   savePin();
+}
+
+/* 【v0.40.14】改已有的关键词：原来只能 ✕ 删掉再重新加，行序也跟着掉到末尾。
+   现在点 ✎ 把原词填回输入框、记住位置，改完点「保存修改」原位替换。
+   位置不变＝优先级不变，不会因为改个字就被排到后面去。 */
+function editPin(i) {
+  if (!PIN || i < 0 || i >= PIN.list.length) return;
+  var inp = el('pinKw');
+  if (!inp) return;
+  PIN.editIdx = i;
+  inp.value = PIN.list[i];
+  /* 按钮由「＋ 置顶」切成「保存修改」，再点就是替换而不是新增；
+     旁边给个「取消」，免得用户不知道怎么退回新增状态。 */
+  var add = el('pinAdd');
+  if (add) add.textContent = '保存修改';
+  var can = el('pinCancel');
+  if (can) can.style.display = '';
+  var tip = el('pinTip');
+  if (tip) tip.innerHTML = '<span style="color:#2b62e0">正在改第 ' + (i + 1) +
+    ' 条，改完点「保存修改」；取消则不动它</span>';
+  if (PIN.paintHit) PIN.paintHit();
+  inp.focus();
+}
+
+function cancelPinEdit() {
+  if (!PIN) return;
+  PIN.editIdx = -1;
+  var inp = el('pinKw');
+  if (inp) inp.value = '';
+  var add = el('pinAdd');
+  if (add) add.textContent = '＋ 置顶';
+  var can = el('pinCancel');
+  if (can) can.style.display = 'none';
+  var tip = el('pinTip');
+  if (tip) tip.textContent = '';
+  if (PIN.paintHit) PIN.paintHit();
 }
 
 function savePin() {
@@ -850,19 +949,27 @@ function addPin() {
     if (tip) tip.innerHTML = '<span style="color:#d33d3d">' + esc(w) + '</span>';
     return;
   }
+  /* 编辑态：只替换这一条，且允许和自己同名（等于没改）。其它行仍要判重。 */
+  var editing = PIN.editIdx != null && PIN.editIdx >= 0;
   for (var i = 0; i < PIN.list.length; i++) {
+    if (editing && i === PIN.editIdx) continue;
     if (PIN.list[i] === k) {
       if (tip) tip.innerHTML = '<span style="color:#d98a00">「' + esc(k) + '」已经在列表里了</span>';
       return;
     }
   }
-  if (PIN.list.length >= 60) {
+  if (!editing && PIN.list.length >= 60) {
     if (tip) tip.textContent = '最多 60 条';
     return;
   }
-  PIN.list.push(k);
+  if (editing) {
+    PIN.list[PIN.editIdx] = k;
+  } else {
+    PIN.list.push(k);
+  }
   inp.value = '';
   if (tip) tip.textContent = '';
+  if (editing) cancelPinEdit();   /* 回到新增态；cancelPinEdit 会清掉输入框和按钮文字 */
   savePin();
 }
 
@@ -873,6 +980,7 @@ function addPin() {
 function openPinEditor(cfg) {
   PIN = cfg;
   PIN.list = (cfg.list || []).slice();
+  PIN.editIdx = -1;
 
   openBox(cfg.title,
     '<div class="muted tiny" style="margin-bottom:10px;line-height:1.75">' + cfg.hint + '</div>' +
@@ -883,19 +991,29 @@ function openPinEditor(cfg) {
        .row>button{flex:0 0 auto}，按钮才不会被压成两行。 */
     '<input id="pinKw" placeholder="' + esc(cfg.placeholder || '关键词') + '" ' +
     'style="flex:1 1 0;min-width:0;padding:0 10px;height:36px">' +
+    '<button class="sm" id="pinCancel" style="height:36px;display:none">取消</button>' +
     '<button class="sm pri" id="pinAdd" style="height:36px">＋ 置顶</button>' +
     '</div>' +
-    '<div id="pinTip" class="muted tiny" style="margin-top:8px"></div>' +
+    '<div id="pinHit" class="muted tiny" style="margin-top:8px"></div>' +
+    '<div id="pinTip" class="muted tiny" style="margin-top:5px"></div>' +
     '<div class="two" style="margin-top:14px"><button class="pri" data-ok>完成</button></div>',
-    /* 「完成」只是关窗：改动在 ↑↓✕ 那一刻就落盘了。
+    /* 「完成」只是关窗：改动在 ✎↑↓✕ 那一刻就落盘了。
        这里必须给 onOk（哪怕直接返回 true），否则 openBox 不会绑 data-ok，
        按钮会变成一个按下去没反应的死键。 */
     function () { return true; },
     function () {
+      /* 置顶编辑器刚打开时 G.ws 可能还没数据，补拉一次本地快照，
+         让「命中 N 个」有真东西可比对。规则编辑器早就是这么做的。 */
+      if (!G.ws) {
+        var ws0 = api('watchState', {});
+        if (ws0 && ws0.ok) G.ws = ws0;
+      }
       el('pinAdd').onclick = function () { addPin(); };
+      el('pinCancel').onclick = function () { cancelPinEdit(); };
       el('pinKw').onkeydown = function (e) {
         if (e.key === 'Enter' || e.keyCode === 13) addPin();
       };
+      PIN.paintHit = bindPinHit('pinKw', 'pinHit', cfg.hitKind, cfg.hitLabel);
       paintPin();
     });
 }
@@ -961,10 +1079,13 @@ function editVarOrder() {
     title: '变量排序（置顶）',
     hint: '排在上面的是置顶变量，行序就是显示顺序。没置顶的按默认排：' +
       '出水/供水 → 进水/回水 → 其它水温 → 其它温度 → 其余。<br>' +
-      '改动即时生效，监控、截图、历史三处一起变。',
+      '改动即时生效，监控、截图、历史三处一起变。<br>' +
+      '写法：* 全部；普通写法按包含；=开头 一字不差。✎ 可改已有的一条。',
     placeholder: '关键词，如 出水温度',
     empty: '还没有置顶项 —— 下面输入关键词添加',
     list: r.list,
+    hitKind: 'var',
+    hitLabel: '变量',
     getApi: 'varOrder',
     saveApi: 'varOrderSave',
     onSaved: function (l) { G.vars = l; if (G.tab === 'me') V_me(); }
@@ -989,10 +1110,13 @@ function editDevOrder() {
   openPinEditor({
     title: '置顶站名',
     hint: '排在上面的站点在设备列表和截图列表里都排最前，其余保持原来的顺序。<br>' +
-      '关键词按「包含」匹配设备名，写「某线路」就能把这条线上的站一起顶上去。',
-    placeholder: '关键词，如 站点C西',
+      '写法：* 全部；普通写法按包含；=开头 一字不差。写「某线路」能把这条线上的站一起顶上去。<br>' +
+      '✎ 可改已有的一条，改动即时生效。',
+    placeholder: '关键词，如 站点C',
     empty: '还没有置顶站点 —— 下面输入站名关键词',
     list: r.list,
+    hitKind: 'dev',
+    hitLabel: '设备',
     getApi: 'devOrder',
     saveApi: 'devOrderSave',
     onSaved: function (l) { G.devPins = l; if (G.tab === 'me') V_me(); }

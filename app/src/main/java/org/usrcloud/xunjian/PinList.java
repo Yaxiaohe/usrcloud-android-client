@@ -170,10 +170,54 @@ public final class PinList {
         for (int i = 0; i < items.size(); i++) {
             String k = items.get(i);
             if (k == null) continue;
-            String kk = k.trim().toLowerCase(Locale.CHINA);
-            if (kk.isEmpty()) continue;
-            if (s.contains(kk)) return i;
+            if (match(k, name)) return i;
         }
         return -1;
+    }
+
+    /**
+     * 【v0.40.14】置顶关键词的判定符，和规则弹窗的三种写法统一：
+     *   * / 空 → 全部命中；普通字 → 包含；=开头 → 一字不差；带 * 的片段 → 命中任一段。
+     * 沿用本清单原有的大小写不敏感口径（平台上有 Temp 这种写法），
+     * 只把「怎么写」对齐规则，不改变「匹配大小写」的既有行为。
+     */
+    public static boolean match(String kw, String name) {
+        if (name == null) return false;
+        String p = kw == null ? "" : kw.trim();
+        if (p.isEmpty() || p.equals("*")) return true;
+        String s = name.trim();
+        /* 统一转小写：置顶清单一向大小写不敏感，不跟规则的大小写敏感口径混用。 */
+        String pl = p.toLowerCase(Locale.CHINA);
+        String sl = s.toLowerCase(Locale.CHINA);
+        if (pl.startsWith("=")) {
+            String n = pl.substring(1).trim();
+            return n.isEmpty() || sl.equals(n);
+        }
+        if (pl.indexOf('*') < 0) return sl.contains(pl);
+        boolean any = false;
+        for (String part : pl.split("\\*", -1)) {
+            String t = part.trim();
+            if (t.isEmpty()) continue;
+            any = true;
+            if (sl.contains(t)) return true;
+        }
+        /* 全是空段（`**`、`* *`）＝一个字都没写，按「全部」处理 ——
+           与规则侧 wmatch 同一个口径（那里 core 为空也返回 true）。 */
+        return !any;
+    }
+
+    /** 一条关键词当前属于哪种写法，给界面提示用（和 match 的分支一一对应）。 */
+    public static String mode(String kw) {
+        String p = kw == null ? "" : kw.trim();
+        if (p.isEmpty() || p.equals("*")) return "全部";
+        if (p.startsWith("=")) {
+            return p.substring(1).trim().isEmpty() ? "= 后面还没写名字" : "一字不差";
+        }
+        if (p.indexOf('*') < 0) return "名称包含";
+        for (String part : p.split("\\*", -1)) {
+            if (!part.trim().isEmpty()) return "片段（命中任一段）";
+        }
+        /* 与 match 的分支对齐：没有有效片段等于没写条件，界面也说「全部」。 */
+        return "全部";
     }
 }
