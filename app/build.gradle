@@ -16,8 +16,8 @@ android {
         applicationId "org.usrcloud.xunjian"
         minSdk 21
         targetSdk 33
-        versionCode 10354
-        versionName "0.40.14"
+        versionCode 10355
+        versionName "0.40.15"
         buildConfigField "String", "BUILD_STAMP", "\"${buildStamp}\""
     }
 

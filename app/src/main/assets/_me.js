@@ -213,7 +213,7 @@ function V_me() {
     '</div>';
 
   /* 置顶站名（v0.36）
-     和上面同构：46 个站点上百台机组，天天盯的就那么几台，
+     和上面同构：几十个站点上百台机组，天天盯的就那么几台，
      排在字母序中间每次都要往下翻。这里顶上去，监控/历史/截图三处一起变。 */
   var dl = G.devPins || [];
   s += '<div class="card"><h2>置顶站名<span class="r">' +
@@ -275,7 +275,7 @@ function V_me() {
   /* 关于 */
   s += '<div class="card"><h2>关于</h2>' +
     '<div class="row tiny muted"><span>应用</span><span class="sp"></span>' +
-    '<span>有人云巡站 v' + esc(h.version || '0.40.14') + '</span></div>' +
+    '<span>有人云巡站 v' + esc(h.version || '0.40.15') + '</span></div>' +
     /* 【v0.36 修订五】版本号一直停在 0.36，光看版本分不清装的是哪一次打包的包。
        这里把编译时刻摆出来，出问题时对着它一看就知道该不该重装。 */
     '<div class="row tiny muted" style="margin-top:7px"><span>编译</span><span class="sp"></span>' +
@@ -1221,7 +1221,7 @@ function editAcc(a) {
     '<input id="eKw" value="' + esc(kwText(a)) + '">' +
     /* 【v0.19】就地提示格式错误。
        用户把站点过滤填成 ["3号"] 这种带方括号的形式，
-       结果 12 台设备全被滤掉，表现为「登不上」，
+       结果 十几台设备全被滤掉，表现为「登不上」，
        实际跟账号密码毫无关系 —— 不在填的时候说清楚，
        用户只会反复重输密码。 */
     /* 【v0.40.03】原来 margin-top:-4px 把提示文字吸到输入框下边框上，
@@ -1369,7 +1369,7 @@ function bindRuleHit(inputId, hitId, kind, label) {
     }
     var hits = src.filter(function (s) { return ruleFieldMatch(v, s); });
     /* 【v0.40.04 补丁】用户要求只写实际命中几个，不写「/总数」——手机上
-       935 个变量那种总数又长又没用，还把名字挤到下一行。 */
+       近千个变量那种总数又长又没用，还把名字挤到下一行。 */
     var txt = '当前：' + mode + ' · 命中 ' + hits.length + ' 个' + label;
     if (hits.length) {
       txt += '：' + hits.slice(0, 6).join('、') + (hits.length > 6 ? '…' : '');

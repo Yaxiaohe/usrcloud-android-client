@@ -282,7 +282,7 @@ function goNoHist(k) {
   /* 【v0.36 修订六】监控页的定时器不再「立刻补一拍」。
      上面 render() 已经拉过一份 watchState、整页也画完了；
      startPoll 里再 tick 一次 = 同一份数据再拉一遍 + 列表再推倒重建一遍。
-     94 台设备时，这一下就是切页卡顿里最贵的一段（详见 _watch.js 的 patchDevList）。 */
+     近百台设备时，这一下就是切页卡顿里最贵的一段（详见 _watch.js 的 patchDevList）。 */
   if (k === 'watch') startPoll(3000, true);
 }
 

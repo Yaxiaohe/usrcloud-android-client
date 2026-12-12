@@ -7,7 +7,7 @@ var PAL = ['#2b62e0', '#12a19a', '#d97a29', '#7c5cff', '#e0518a', '#2f9e44'];
 /* 【v0.40.07】云端历史恢复：v0.33 曾因接口路径名写错（historyData）
    误判"云端下线"而删除。2026-11-22 查官方文档 cloud.usr.cn/document/823
    并用真实账号实测：正确接口是 history/cusdevice/dataPoint，
-   变量 ID 必须传 dataPointRelId。3 台设备 × 4 时间范围全通。
+   变量 ID 必须传 dataPointRelId。几台设备 × 4 时间范围全通。
    现在默认云端（快、不卡），本地 CSV 保留为备用来源。 */
 /* 【v0.28】默认 24 小时。原来默认 7 天：一是读的文件多、出图慢，
    二是 7 天的曲线挤在一起看不出细节，真要查长期趋势再点一下就好。 */
@@ -76,7 +76,7 @@ function histResultHtml() {
   var keys = Object.keys(r.series || {});
   /* 【v0.40.13】defs = 平台完整变量表；series = 这次实际取到历史的变量。
      搜索窗列 defs（229 个也能列全），图表/平铺按钮仍只画 series，
-     免得一次查 229 个变量被平台判 5144。 */
+     免得一次查 两百多个变量被平台判 5144。 */
   var defs = r.defs || r.vars || [];
   /* 【v0.33】高亮与曲线共用一个口径（activeCurves），并显式传这次的 series：
      此刻 G.hist 可能还是上一次查询的结果，直接用会算错对象。 */
@@ -330,7 +330,7 @@ function openVarPicker(main, applyVars) {
 
 /* 【v0.40.08】云端设备实时搜索：跨全部已启用账号拉取平台设备清单并缓存，
    输入站名/编号即时筛选，点一台直接查历史。不走后端 histDevs（那是本地 CSV）。
-   v0.40.07 只取了 enabled 的第一个账号，所以监控页显示 95 台、这里只有 47 台。
+   v0.40.07 只取了 enabled 的第一个账号，所以监控页显示 近百台、这里只有 几十台。
    每台设备记住自己所属账号（data-ca），点选后用它查历史——否则设备对了账号
    不对，云端接口照样查不到数据。 */
 function pickCloudDevice() {

@@ -12,9 +12,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -38,10 +35,10 @@ public class Watch {
     public static final int BACKOFF_429 = 1800;       // 触发风控后暂停
     /* 一次「取最新值」请求里塞多少个点。
        【v0.38b 改 400 → 2000】平台限流是按**请求次数**算的，跟一次带多少点无关：
-       实测同一台 14 点每 3 秒发一次，第 6 次就被拒；而一次带全账号 1054 点
+       实测同一台 14 点每 3 秒发一次，第 6 次就被拒；而一次带全账号 上千点
        连发 15 次全部通过（1.2~2.0 秒/次）。所以分片越少越好 ——
-       原来 400 个点一片，47 台 1054 点要发 3 次，3 秒一轮就是 60 次/分，
-       这本身就是账号被限流的主因。2000 个点留了一倍余量，94 台 × 14 点通常一发完事。 */
+       原来 400 个点一片，几十台 上千点要发 3 次，3 秒一轮就是 60 次/分，
+       这本身就是账号被限流的主因。2000 个点留了一倍余量，近百台 × 14 点通常一发完事。 */
     public static final int LAST_CHUNK = 2000;
 
     public static final Map<String, String> ST_TEXT = new LinkedHashMap<>();
@@ -182,9 +179,17 @@ public class Watch {
     /** 选定的监控账号范围；空 = 全部启用账号 */
     public static volatile List<String> scope = new ArrayList<>();
 
-    private static final ScheduledExecutorService SCHED =
-            Executors.newSingleThreadScheduledExecutor();
-    private static ScheduledFuture<?> handle;
+    /* 【v0.40.15】周期巡检改由系统闹钟驱动。
+       原来这里用进程内 ScheduledExecutorService，真机日志证明息屏后进程和服务
+       都活着、这一拍却 20 分钟没触发 —— 系统冻结了线程，不会为它唤醒 CPU。
+       现在「下一拍」挂到 AlarmManager（见 scheduleNext），SCHED 退化为纯执行器：
+       闹钟响的那一刻把一轮巡检丢进去跑，跑完再挂下一拍。 */
+    private static final java.util.concurrent.ExecutorService SCHED =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "watch-tick");
+                t.setDaemon(false);   // 闹钟把进程拉起来后，这轮必须跑完
+                return t;
+            });
 
     /* 【v0.38】单台刷新的异步通道。
      *
@@ -455,22 +460,27 @@ public class Watch {
     // ---------------- 开关 ----------------
 
     public static synchronized void setEnabled(boolean on) {
-        if (on == enabled) return;
+        if (on == enabled) {
+            /* 【v0.40.15 修订】已经开着也可能没有闹钟：服务被 START_STICKY 重建、
+               或者进程刚被闹钟拉起，enabled 从盘上恢复成 true，但内存里没有链。
+               这里重挂一次，同一个 PendingIntent 会被新闹钟覆盖，不会出现两条链。 */
+            if (on) scheduleNext(2, ++schedGen);
+            return;
+        }
         enabled = on;
         /* 【v0.20】落盘。重启后 restoreEnabled() 读回来，
            用户不必每次开 app 都手动重新打开监控。 */
         persistEnabled();
         if (on) {
             Core.log("[监控] 启动监控，间隔 " + (intervalSec / 60) + " 分钟");
-            if (handle == null || handle.isCancelled()) {
-                scheduleNext(2, ++schedGen);
-            }
+            scheduleNext(2, ++schedGen);
         } else {
             Core.log("[监控] 已暂停监控");
-            if (handle != null) {
-                handle.cancel(false);
-                handle = null;
-            }
+            /* 关掉时同时注销系统闹钟，代次 +1 让已经派发的旧闹钟作废。
+               只改 enabled 不撤闹钟的话，通知栏会一直提示「下一拍已挂」，
+               而且闹钟仍会把进程叫醒一次才知道不用跑。 */
+            ++schedGen;
+            WatchAlarm.cancel(Core.appCtx());
         }
     }
 
@@ -487,37 +497,79 @@ public class Watch {
     }
 
     /**
-     * 【v0.33 修订八】按「本轮开始时刻」对齐的下一拍。
+     * 【v0.40.15】按「本轮开始时刻」对齐的下一拍，挂到系统闹钟上。
      *
-     * <p>原来用 {@code scheduleWithFixedDelay}：下一拍 = 本轮**结束** + 间隔，
-     * 于是实际周期变成「间隔 + 巡检耗时」—— 用户设 15 分钟，两轮之间看到的
-     * 是 17~19 分钟（72 台设备一轮要跑两三分钟）。现在改成自调度：
-     * 下一拍 = max(30 秒, 间隔 - 本轮耗时)，让「上次巡检」的间隔真正贴近设定值；
-     * 万一本轮跑超了，也至少歇 30 秒再跑，不连着打平台。
+     * <p>v0.33 用进程内 SCHED.schedule 做延时，真机日志证明息屏后线程被冻结：
+     * 进程/前台服务都活着，20 分钟却没有一拍。现在改成挂 AlarmManager ——
+     * 系统级的闹钟会在到点时把进程叫醒（Doze 下用 allowWhileIdle），
+     * 闹钟响时再持唤醒锁把这一轮跑完，跑完才挂下一拍。
      *
-     * <p>另外两件事一起管住：
-     * ① CAS 守卫：上一轮没跑完（或手动巡检在跑）就跳过这一拍，不并发不堆积；
-     * ② 代次校验：停→开/改间隔会重建调度，旧链收尾时发现代次变了就不再续命，
-     * 不会出现两条链各跑各的。
+     * <p>延迟算法仍是 max(30, 间隔 - 本轮耗时)，在 ScanClock.nextDelaySec 里可逐条验算；
+     * 时刻换算在 WatchAlarmClock.nextAtMs 里，同样零依赖可单测。
+     * 代次校验管住「停→开/改间隔」后旧闹钟不再续命，不出现两条链各跑各的。
      */
     private static void scheduleNext(long delaySec, int gen) {
-        handle = SCHED.schedule(() -> {
-            long t0 = System.currentTimeMillis();
-            if (WatchGuard.tryBeginScan()) {
-                try {
-                    if (enabled) scan();
-                } catch (Throwable e) {
-                    Core.log("[监控] 巡检异常: " + e);
-                } finally {
-                    WatchGuard.scanning.set(false);
-                    scanProgress = null;
+        if (!enabled || gen != schedGen) return;
+        long atMs = WatchAlarmClock.nextAtMs(System.currentTimeMillis(), delaySec);
+        WatchAlarm.arm(Core.appCtx(), atMs, gen);
+    }
+
+    /**
+     * 闹钟把进程从死亡状态拉起来时，静态字段全是初始值（enabled=false、
+     * interval=15、Core.ctx=null）。不先恢复落盘状态，这一拍会被当成
+     * 「监控没开」直接丢掉 —— 又是用户说的「后台自己停了」。
+     * 进程还活着时什么都不做，避免覆盖用户在内存里的即时改动。
+     */
+    public static void restoreIfNeeded(android.content.Context ctx) {
+        if (ctx == null || Core.appCtx() != null) return;
+        Core.init(ctx);
+        /* 冷启动没走 MainActivity，通知渠道也没建。缺渠道时 Android 8+ 的
+           notify 直接抛 IllegalArgumentException，这一轮的提醒一条都发不出去
+           —— 用户看到的就是「巡检跑了、提醒没来」。init 是幂等的。 */
+        Notifier.init(ctx);
+        restoreInterval();
+        restoreEnabled();
+        Core.log("[监控] 闹钟拉起进程，已恢复上次开关与间隔");
+    }
+
+    /**
+     * 系统闹钟到点：核对代次 → 持唤醒锁跑一轮 → 再挂下一拍。
+     * Receiver 只转交，不做耗时操作，避免前台广播 ANR。
+     */
+    public static void onAlarmTick(android.content.Context ctx, int gen) {
+        /* 【v0.40.15 修订】进程被闹钟拉起时静态代次是初值 0，而闹钟携带的代次 ≥1。
+           不先收养就会被下面这行当成「旧闹钟」丢掉 —— 而这一拍是链条的最后一环，
+           丢掉之后就再也没有下一拍了。收养只在 schedGen==0 时发生，
+           运行中真正的旧闹钟（代次比当前小）仍然会被拒掉。 */
+        schedGen = WatchAlarmClock.adoptGen(gen, schedGen);
+        if (!WatchAlarmClock.acceptTick(enabled, gen, schedGen)) {
+            Core.log("[监控] 旧闹钟到点（代次 " + gen + "），忽略");
+            return;
+        }
+        final android.os.PowerManager.WakeLock wl = WatchAlarm.acquire(ctx);
+        final long t0 = System.currentTimeMillis();
+        SCHED.execute(() -> {
+            try {
+                /* CAS 守卫：上一轮没跑完/手动巡检正在跑就跳过这一拍，不并发不堆积 */
+                if (WatchGuard.tryBeginScan()) {
+                    try {
+                        if (WatchAlarmClock.acceptTick(enabled, gen, schedGen)) scan();
+                    } catch (Throwable e) {
+                        Core.log("[监控] 巡检异常: " + e);
+                    } finally {
+                        WatchGuard.scanning.set(false);
+                        scanProgress = null;
+                    }
+                } else {
+                    Core.log("[监控] 闹钟到点但上一轮还在跑，跳过这一拍");
                 }
+            } finally {
+                WatchAlarm.release(wl);
             }
-            if (!enabled || gen != schedGen) return;
+            if (!WatchAlarmClock.acceptTick(enabled, gen, schedGen)) return;
             long dur = (System.currentTimeMillis() - t0) / 1000;
-            /* 延迟算法在 ScanClock.nextDelaySec 里，能被 jscanclocktest 逐条验算 */
             scheduleNext(ScanClock.nextDelaySec(intervalSec, dur), gen);
-        }, delaySec, TimeUnit.SECONDS);
+        });
     }
 
     /**
@@ -1027,11 +1079,11 @@ public class Watch {
                     devTotal += devs.size();
 
                     /* 【v0.38 修订】先把这一账号的变量表收齐，再把「最新值」合并成一两次请求。
-                       原来是一台一次 LAST：47 台就是 47 次，三个账号近百次；平台对
+                       原来是一台一次 LAST：几十台就是几十次，三个账号近百次；平台对
                        history 接口有频控（实测返回 status=5144 "Request frequency reached the limit"，
                        data 直接给 null），后半截设备因此一条值都拿不到，被 judge() 判成「离线」——
                        用户看到的正是「小程序里有数、监控页离线、所有变量是 -」。
-                       实测一次带 47 台共 1054 个点仍能返回 1048 条、0.9 秒，合批是安全的。 */
+                       实测一次带 几十台共 上千个点仍能返回 上千条、0.9 秒，合批是安全的。 */
                     java.util.Map<String, List<JSONObject>> ptsByDev = new LinkedHashMap<>();
                     java.util.Map<String, String> errByDev = new LinkedHashMap<>();
                     scanProgress = "正在读 " + accName + " 的变量表（" + devs.size() + " 台）…";

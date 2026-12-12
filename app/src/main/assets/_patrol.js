@@ -357,7 +357,7 @@ function openShotPicker(paths) {
 /* 上一轮「需重取」的站点统计（只统计，不改数据）。
    口径必须和后端一致：只有 online 算有数据，
    stale / offline / blank / error 都要重取 —— 两边算不一样的话，
-   按钮上写「12 台」而后端只想跑 9 台，用户会以为按钮坏了。 */
+   按钮上写的台数比后端实际要跑的多，用户会以为按钮坏了。 */
 function emptyStat() {
   var out = { total: 0, byAcc: {} };
   var r = lastResult;
@@ -430,8 +430,8 @@ function V_patrol() {
   s += '<div class="card">' +
     '<button class="big" id="btnRun">▶　开始巡站截图</button>' +
     /* 【v0.38b / v0.39 修订】只跑需重取的站点（离线 / 数据陈旧 / 采集异常）。
-       限流、隧道里弱网、平台抽风都会导致整批没取到值；补跑 47 台要等两分钟，
-       而这 47 台里往往只有十几台是空的 —— 这个按钮把它们挑出来单独跑。 */
+       限流、隧道里弱网、平台抽风都会导致整批没取到值；补跑 几十台要等两分钟，
+       而这 几十台里往往只有十几台是空的 —— 这个按钮把它们挑出来单独跑。 */
     retryHtml() +
     '<div class="two" style="margin-top:10px">' +
     '<button id="btnPause">‖　暂停</button>' +
@@ -723,8 +723,8 @@ function step() {
   /* 【v0.31 修订】本轮守门。
      后端起任务是丢进线程池的（POOL.execute），而这里是「点完开始立刻」的第一拍，
      两者之间有时间差 —— 这段时间 status 报的还是上一轮：
-     running=false、finished=true、online=上一轮的数字（用户截图里就是「在线 34 台」）。
-     于是刚点开始就被判成「已完成」，弹「巡站完成，在线 34 台」，同时 clearInterval 停掉轮询，
+     running=false、finished=true、online=上一轮的数字（用户截图里就是「在线 三十多台」）。
+     于是刚点开始就被判成「已完成」，弹「巡站完成，在线 三十多台」，同时 clearInterval 停掉轮询，
      真正跑起来的这轮再没人看进度；用户以为没反应、再点一次，撞上后端的
      「已有任务在运行」，又是一条错误信息。
      认 run_id 就能把这种情况挡掉：编号对不上＝这份状态不是本轮的，直接跳过这一拍。
@@ -823,7 +823,7 @@ function resultHtml(r) {
     '" autocomplete="off">' +
     /* 【v0.38f】当前生效的筛选条件写在这里。
        仪表在页面最上面，用户点完往下滚到结果时，得能一眼看出
-       「为什么只剩 12 台」，而不是以为数据丢了。 */
+       「为什么只剩 十几台」，而不是以为数据丢了。 */
     '<div class="row" style="margin-top:8px;gap:6px">' +
     '<span class="muted tiny" id="ptFilNow" style="flex:1;min-width:0"></span>' +
     '<button class="sm" id="ptFilClear" style="display:none">显示全部</button></div>' +
@@ -831,12 +831,12 @@ function resultHtml(r) {
   names.forEach(function (n) {
     var a = r.results[n];
     /* 【v0.38d】台数包一层 [data-cnt]：搜索筛完要跟着变成「2 / 22」。
-       不跟着改的话，标题写着 22 台、下面只剩 2 行，看着像数据丢了。 */
+       不跟着改的话，标题写着 二十多台、下面只剩 2 行，看着像数据丢了。 */
     h += '<div class="card"><h2>' + esc(n) + '<span class="r"><span data-cnt>' +
       (a.report ? a.report.length : 0) + ' 台</span>' +
       '<span class="tiny muted" style="font-weight:400">· 点行看截图</span></span></h2>';
     /* 【v0.38b】整批都被平台限流时，先在卡片顶上说明白。
-       原来 47 台全是「✗失败」，用户看不出是自己网络问题、账号问题还是软件坏了；
+       原来 几十台全是「✗失败」，用户看不出是自己网络问题、账号问题还是软件坏了；
        现在明确告诉他是平台限流、等一会儿重跑就行，别去查站点。 */
     var limited = 0;
     (a.report || []).forEach(function (it) {
@@ -955,7 +955,7 @@ function openShot(acc, idx) {
   if (!p) { toast('这张没有截图'); return; }
 
   /* 【v0.38f】切换序列 = 当前筛选后还看得见的行，按列表从上到下的顺序。
-     原来是把所有账号的有图行全串起来，用户筛完「在线 12 台」再点开一张，
+     原来是把所有账号的有图行全串起来，用户筛完「在线 十几台」再点开一张，
      「下一张」却翻到被筛掉的离线站 —— 等于筛选白做了。
      visiblePatrolRows() 已经把整卡收起的情况算在内，这里不再另判一遍。 */
   var main = el('main');
