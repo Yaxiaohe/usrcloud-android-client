@@ -107,6 +107,10 @@ function lastScanText(m) {
  * 这里负责把②的状态摊开说，别让用户对着两个数字自己猜。
  */
 function overdueText(m) {
+  /* 【v0.40.17】正在巡检时不再报超期：截图里已经「巡检中…」、
+     已读变量表 40/几十台，下面却还挂着「距上次巡检已 18 分钟」，
+     用户会以为出问题了。补跑正在跑，等它跑完 last_scan 自然刷新。 */
+  if (m.scanning) return null;
   var ms = parseDataTime(m.last_scan);
   if (ms < 0) return null;
   var iv = m.interval || 900;

@@ -15,6 +15,18 @@ public final class WatchAlarmClock {
     /** 挂闹钟的最小延迟：和 ScanClock.MIN_GAP_SEC 一致，避免连着打平台。 */
     public static final long MIN_DELAY_SEC = 30;
 
+    /**
+     * 【v0.40.17】提前挂闹钟的提前量（毫秒）。
+     *
+     * <p>真机日志（小米 HyperOS 3 / Android 17）：系统把闹钟对齐到 5 分钟网格
+     * （elapsedRealtime 的 300000ms 整数倍）。请求 18:01:53.571 → 实际 18:02:52.2
+     * （下一网格）；请求 18:17:52.910（比网格晚 0.7 秒）→ 实际 18:22:52.2
+     * （再下一个网格，晚 5 分钟）。所以把提交给系统的时刻提前 3 秒：
+     * 落在目标网格之前，系统对齐时正好落到目标时刻，而不是下一格。
+     * 没有对齐机制的机型上只是早触发 3 秒，且下一拍按计划时刻推进、不会累积漂移。
+     */
+    public static final long LEAD_MS = 3000L;
+
     /** 三种挂法。文案和分支都按这个走，别让日志说的和实际做的不一样。 */
     public static final int MODE_EXACT = 0;   // setExactAndAllowWhileIdle（API 23+ 且已授权）
     public static final int MODE_IDLE = 1;    // setAndAllowWhileIdle（API 23+，没授权精确闹钟）
@@ -76,6 +88,17 @@ public final class WatchAlarmClock {
             return nowMs + MIN_DELAY_SEC * 1000L;
         }
         return nowMs + delta;
+    }
+
+    /**
+     * 【v0.40.17】实际提交给 AlarmManager 的时刻：比计划时刻提前 {@link #LEAD_MS}。
+     *
+     * <p>计划时刻离现在不足一个提前量时（刚启动的首拍 30 秒、跑超后的 30 秒保底），
+     * 不再往前挪，直接按计划时刻挂，避免把闹钟挂到过去。
+     */
+    public static long armAtMs(long planAtMs, long nowMs) {
+        if (planAtMs - nowMs <= LEAD_MS) return planAtMs;
+        return planAtMs - LEAD_MS;
     }
 
     /**

@@ -23,6 +23,8 @@ public final class WatchAlarm {
 
     public static final String ACTION_TICK = "org.usrcloud.xunjian.WATCH_TICK";
     public static final String EXTRA_GEN = "gen";
+    /** 【v0.40.17】这一拍的计划时刻（墙上毫秒），用于下一拍按计划推进、不累计漂移。 */
+    public static final String EXTRA_AT = "plan_at";
     private static final int REQ_TICK = 9020;
     /** 一轮巡检最长给 10 分钟唤醒锁；正常 40 秒，超时是异常兜底。 */
     private static final long WAKE_TIMEOUT_MS = 10 * 60 * 1000L;
@@ -31,7 +33,7 @@ public final class WatchAlarm {
     }
 
     /** 挂下一拍。返回是否挂成功（失败时日志里留痕，界面照常显示已开启）。 */
-    public static boolean arm(Context ctx, long atMs, int gen) {
+    public static boolean arm(Context ctx, long atMs, long planAtMs, int gen) {
         if (ctx == null) {
             Core.log("[监控] 闹钟未挂：应用上下文为空");
             return false;
@@ -48,16 +50,18 @@ public final class WatchAlarm {
             }
             int mode = WatchAlarmClock.mode(Build.VERSION.SDK_INT, exact);
             if (mode == WatchAlarmClock.MODE_EXACT) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen));
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen, planAtMs));
             } else if (mode == WatchAlarmClock.MODE_IDLE) {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen));
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen, planAtMs));
             } else {
                 /* Android 5.x 没有 allowWhileIdle 系列（API 23 才有），直接调会
                    NoSuchMethodError 被 catch 吞掉，闹钟挂不上 —— 必须退回 set()。 */
-                am.set(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen));
+                am.set(AlarmManager.RTC_WAKEUP, atMs, tick(ctx, gen, planAtMs));
             }
+            /* 日志写「计划时刻」：atMs 提前了 3 秒是为了躲厂商对齐，用户看到的
+               下一拍时刻应是计划点，不是提前量。 */
             Core.log("[监控] 下一拍已挂到 " + new java.text.SimpleDateFormat(
-                    "HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date(atMs))
+                    "HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date(planAtMs))
                     + WatchAlarmClock.modeText(mode));
             return true;
         } catch (Throwable t) {
@@ -71,15 +75,16 @@ public final class WatchAlarm {
         if (ctx == null) return;
         try {
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-            if (am != null) am.cancel(tick(ctx, 0));
+            if (am != null) am.cancel(tick(ctx, 0, 0L));
         } catch (Throwable ignored) {
         }
     }
 
-    private static PendingIntent tick(Context ctx, int gen) {
+    private static PendingIntent tick(Context ctx, int gen, long planAtMs) {
         Intent it = new Intent(ctx, WatchAlarmReceiver.class);
         it.setAction(ACTION_TICK);
         it.putExtra(EXTRA_GEN, gen);
+        it.putExtra(EXTRA_AT, planAtMs);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getBroadcast(ctx, REQ_TICK, it, flags);

@@ -40,6 +40,35 @@ public final class ScanClock {
     }
 
     /**
+     * 【v0.40.17】下一拍的**计划时刻**（墙上时间毫秒）。
+     *
+     * <p>为什么不再用「本轮结束 + nextDelaySec」：原来的 dur 是整秒截断
+     * （{@code (end - t0) / 1000}），下一拍 = 结束时刻 + (间隔 - 截断后的 dur)，
+     * 每轮都会比「本轮计划时刻 + 间隔」晚 0～999ms。平时看不出来，但在小米
+     * HyperOS 上会被放大：系统把闹钟对齐到 5 分钟网格（elapsedRealtime 的
+     * 300000ms 整数倍），只要请求时刻比网格晚一点（真机实测 +0.7 秒），
+     * 就会被推到**下一个**网格（+5 分钟）。15 分钟周期因此变成 20 分钟，
+     * 界面就报「距上次巡检已 18 分钟」。
+     *
+     * <p>现在以「本轮计划时刻」为基准加一个整间隔：准时触发时按计划推进，
+     * 不累计漂移；被系统对齐/延后时以实际触发时刻为基准，保证下一个间隔完整；
+     * 本轮跑超了也至少歇 {@link #MIN_GAP_SEC} 秒。
+     *
+     * @param prevPlanMs 本轮的计划时刻；<=0 表示旧版闹钟没带，按实际触发算
+     * @param tickAtMs   本轮实际触发时刻
+     * @param nowMs      计算时的当前时刻（本轮巡检结束）
+     * @param intervalSec 轮询间隔（秒）
+     * @return 下一拍计划时刻，恒在 nowMs + MIN_GAP_SEC 之后
+     */
+    public static long nextPlanAtMs(long prevPlanMs, long tickAtMs, long nowMs, int intervalSec) {
+        long base = Math.max(prevPlanMs, tickAtMs);
+        if (base <= 0) base = nowMs;
+        long next = base + Math.max(0, intervalSec) * 1000L;
+        long minNext = nowMs + MIN_GAP_SEC * 1000L;
+        return next < minNext ? minNext : next;
+    }
+
+    /**
      * 距上一轮结束是否已满一个轮询间隔（该补跑了）。
      *
      * <p>边界：**恰好等于**间隔也算超期（{@code >=}）—— 周期到了就该跑，

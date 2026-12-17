@@ -512,8 +512,22 @@ public class Watch {
      */
     private static void scheduleNext(long delaySec, int gen) {
         if (!enabled || gen != schedGen) return;
-        long atMs = WatchAlarmClock.nextAtMs(System.currentTimeMillis(), delaySec);
-        WatchAlarm.arm(Core.appCtx(), atMs, gen);
+        long planAt = WatchAlarmClock.nextAtMs(System.currentTimeMillis(), delaySec);
+        armPlan(planAt, gen);
+    }
+
+    /**
+     * 【v0.40.17】把下一拍挂到「计划时刻」上。
+     *
+     * <p>提交给系统的时刻比计划时刻提前 3 秒（{@link WatchAlarmClock#armAtMs}）：
+     * 真机日志证明小米 HyperOS 会把闹钟对齐到 5 分钟网格，请求时刻比网格晚
+     * 哪怕 0.7 秒也会被推到下一个网格（+5 分钟），15 分钟周期就变成 20 分钟。
+     * 提前 3 秒落在目标网格之前，对齐后正好落在计划时刻。
+     */
+    private static void armPlan(long planAtMs, int gen) {
+        if (!enabled || gen != schedGen) return;
+        long atMs = WatchAlarmClock.armAtMs(planAtMs, System.currentTimeMillis());
+        WatchAlarm.arm(Core.appCtx(), atMs, planAtMs, gen);
     }
 
     /**
@@ -538,7 +552,7 @@ public class Watch {
      * 系统闹钟到点：核对代次 → 持唤醒锁跑一轮 → 再挂下一拍。
      * Receiver 只转交，不做耗时操作，避免前台广播 ANR。
      */
-    public static void onAlarmTick(android.content.Context ctx, int gen) {
+    public static void onAlarmTick(android.content.Context ctx, int gen, long planAtMs) {
         /* 【v0.40.15 修订】进程被闹钟拉起时静态代次是初值 0，而闹钟携带的代次 ≥1。
            不先收养就会被下面这行当成「旧闹钟」丢掉 —— 而这一拍是链条的最后一环，
            丢掉之后就再也没有下一拍了。收养只在 schedGen==0 时发生，
@@ -569,8 +583,12 @@ public class Watch {
                 WatchAlarm.release(wl);
             }
             if (!WatchAlarmClock.acceptTick(enabled, gen, schedGen)) return;
-            long dur = (System.currentTimeMillis() - t0) / 1000;
-            scheduleNext(ScanClock.nextDelaySec(intervalSec, dur), gen);
+            /* 【v0.40.17】下一拍按「本轮计划时刻 + 整间隔」推进（ScanClock.nextPlanAtMs）：
+               原来用「本轮结束 + (间隔 - 整秒截断耗时)」，每轮晚 0～999ms，
+               正好能把闹钟推到小米 5 分钟对齐网格之后、被延后 5 分钟。 */
+            long nextPlan = ScanClock.nextPlanAtMs(
+                    planAtMs, t0, System.currentTimeMillis(), intervalSec);
+            armPlan(nextPlan, gen);
         });
     }
 
