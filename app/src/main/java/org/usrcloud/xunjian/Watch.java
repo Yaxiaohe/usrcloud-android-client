@@ -485,7 +485,9 @@ public class Watch {
     }
 
     public static void setInterval(int sec) {
-        intervalSec = Math.max(60, sec);
+        /* 【v0.40.16】自定义间隔的边界：最短 60 秒，最长 24 小时（1440 分钟）；
+           界面侧 parseCustomIv 先挡一道，这里兜底防止异常值把闹钟推到天边。 */
+        intervalSec = Math.min(86400, Math.max(60, sec));
         /* 【v0.33 修订四】必须落盘。原来只改内存，进程一死/覆盖更新后就回到 15 分钟，
            用户设的间隔等于白设（和 v0.20 那个「监控开关不落盘」是同一类 bug）。 */
         persistInterval();

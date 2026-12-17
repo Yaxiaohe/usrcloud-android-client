@@ -3,6 +3,18 @@ var IVS = [
   { v: 300, t: '5分钟' }, { v: 900, t: '15分钟' }, { v: 1800, t: '30分钟' },
   { v: 3600, t: '1小时' }
 ];
+/* 【v0.40.16】自定义轮询间隔：界面按分钟填写，范围 1~1440 分钟（最长 24 小时）。
+   后端 Watch.setInterval 会把小于 60 秒的值抬到 60 秒，这里先挡住、给明确提示。 */
+var IV_CUS_MIN = 1, IV_CUS_MAX = 1440;
+function parseCustomIv(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!/^\d+$/.test(s)) return { ok: false, msg: '请填整数分钟' };
+  var m = parseInt(s, 10);
+  if (m < IV_CUS_MIN || m > IV_CUS_MAX) {
+    return { ok: false, msg: '范围是 ' + IV_CUS_MIN + '~' + IV_CUS_MAX + ' 分钟' };
+  }
+  return { ok: true, sec: m * 60 };
+}
 var kwWatch = '';
 /* 【v0.40.04 补丁】每台设备自己的「变量搜索词」，key = 设备号|账号（同 rfk）。
    展开区每 3 秒可能被 patchDevList 重建，搜索词不能留在输入框里，
@@ -587,12 +599,16 @@ function renderWatch() {
   s += '<div class="card"><h2>监控引擎' +
     '<span class="r" id="wLast">' + lastScanText(m) + '</span></h2>';
 
+  var curIv = m.interval || 900;
+  var isPresetIv = IVS.some(function (x) { return x.v === curIv; });
   s += '<div class="row" style="margin-bottom:11px"><span style="font-size:13.5px">轮询间隔</span>' +
     '<span class="sp"></span></div><div class="seg" id="ivSeg">' +
     IVS.map(function (x) {
-      return '<div class="s' + (m.interval === x.v ? ' on' : '') + '" data-iv="' + x.v + '">' +
+      return '<div class="s' + (curIv === x.v ? ' on' : '') + '" data-iv="' + x.v + '">' +
         x.t + '</div>';
-    }).join('') + '</div>';
+    }).join('') +
+    '<div class="s' + (isPresetIv ? '' : ' on') + '" data-iv="custom">自定义</div>' +
+    '</div>';
 
   s += '<div class="two" style="margin-top:12px">' +
     '<button class="' + (m.enabled ? 'dan' : 'ok') + '" id="wToggle">' +
@@ -604,7 +620,7 @@ function renderWatch() {
   s += '<div class="muted tiny" id="wProg" style="margin-top:8px;min-height:16px;color:#3a7bd5">' +
     ((m.scanning && m.progress) ? esc(m.progress) : '') + '</div>';
   s += '<div class="muted tiny" style="margin-top:6px">' +
-    '启动后每 ' + fmtIv(m.interval) + '自动巡检一次，命中规则时推送提醒并写入历史数据。' +
+    '启动后每 ' + fmtIv(curIv) + '自动巡检一次，命中规则时推送提醒并写入历史数据。' +
     '点「立即巡检」只跑一次、不计入自动周期。</div>';
   /* 【v0.33 修订八】超期提示：距上次巡检超过一个周期才出现。
      平时不渲染文字（display:none），softWatch 每 3 秒按最新时间重算。 */
@@ -790,7 +806,35 @@ function rowsTable(rows, d, q) {
 
 function fmtIv(v) {
   for (var i = 0; i < IVS.length; i++) if (IVS[i].v === v) return IVS[i].t;
-  return (v / 60).toFixed(0) + '分钟';
+  var m = Math.round((parseInt(v, 10) || 0) / 60);
+  if (m >= 60) {
+    var h = Math.floor(m / 60), mm = m % 60;
+    return mm ? h + '小时' + mm + '分钟' : h + '小时';
+  }
+  return m + '分钟';
+}
+
+/* 【v0.40.16】自定义轮询间隔弹窗：填分钟数 → 校验 → 调 watchInterval → 重拉状态。
+   校验失败留在弹窗里，只提示原因，不改任何状态。 */
+function openCustomIvDialog() {
+  var cur = (G.ws && G.ws.summary && G.ws.summary.interval) || 900;
+  var curMin = Math.round(cur / 60);
+  openBox('自定义轮询间隔',
+    '<div class="tiny muted" style="margin-bottom:10px;line-height:1.75">' +
+    '按分钟填写，范围 ' + IV_CUS_MIN + '~' + IV_CUS_MAX + ' 分钟（最长 24 小时）。</div>' +
+    '<input id="ivCus" inputmode="numeric" placeholder="分钟，如 60" value="' + curMin + '">' +
+    '<div class="two" style="margin-top:14px"><button data-no>取消</button>' +
+    '<button class="pri" data-ok>确定</button></div>',
+    function () {
+      var inp = el('ivCus');
+      var p = parseCustomIv(inp ? inp.value : '');
+      if (!p.ok) { toast(p.msg); return false; }
+      var r = api('watchInterval', { sec: p.sec });
+      if (!r.ok) { toast(r.msg || '设置失败'); return false; }
+      toast('间隔已设为 ' + fmtIv(p.sec));
+      pollWatch(true);
+      return true;
+    });
 }
 
 function bindWatch() {
@@ -862,7 +906,9 @@ function bindWatch() {
   var sg = el('ivSeg');
   if (sg) sg.querySelectorAll('[data-iv]').forEach(function (n) {
     n.onclick = function () {
-      var v = parseInt(n.getAttribute('data-iv'), 10);
+      var raw = n.getAttribute('data-iv');
+      if (raw === 'custom') { openCustomIvDialog(); return; }
+      var v = parseInt(raw, 10);
       var r = api('watchInterval', { sec: v });
       if (!r.ok) { toast(r.msg || '设置失败'); return; }
       toast('间隔已设为 ' + fmtIv(v));
